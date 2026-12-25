@@ -1,0 +1,13 @@
+q_id,metric,value,query_note
+Q1,"Delivered orders (all 16w, cleaned)",319394,COUNT(*) WHERE status='delivered' after exact dedup & is_test filter
+Q2,Net GMV by city (since launch),"[{'city': 'Bengaluru', 'net_gmv': 23153494.75}, {'city': 'Mumbai', 'net_gmv': 21013389.59}, {'city': 'Gurugram', 'net_gmv': 12329668.45}, {'city': 'Hyderabad', 'net_gmv': 12115764.04}, {'city': 'Bombay', 'net_gmv': 4606165.89}, {'city': 'mumbai', 'net_gmv': 4478810.03}, {'city': 'bengaluru ', 'net_gmv': 3340068.11}, {'city': 'BLR', 'net_gmv': 3337788.01}, {'city': 'Bangalore', 'net_gmv': 3335333.95}, {'city': 'hyderabad ', 'net_gmv': 2658008.13}, {'city': 'gurugram', 'net_gmv': 2637095.57}, {'city': 'Gurgaon', 'net_gmv': 2615194.11}, {'city': 'Hyd', 'net_gmv': 2569433.18}]",SUM(gmv - refund_gmv) GROUP BY city ORDER BY DESC
+Q3,Night order share % (since launch),24.65,AVG(is_night)*100
+Q4,AOV GMV night/day (since launch),"{'Day': 560.05, 'Night': 554.07}",AVG(gmv) GROUP BY day_night
+Q5,On-time % night/day (since launch),"{'Day': 68.88, 'Night': 68.84}",AVG(delivered_minutes <= promised_minutes)*100
+Q6,Contribution margin/order night/day,"{'Day': 92.28, 'Night': 20.28}",net_rev - rider_cost - 7 - night_store_cost/order (incl 0-order nights)
+Q7,Most negative CM/night order city,Hyderabad,MIN(cm_per_night_order) across cities
+Q8,Night repeat rate % (>=2 orders),48.39,Share of night customers with nunique(order_id) >= 2
+Q9,Refund rate % night/day,"{'Day': 0.0, 'Night': 0.0}",SUM(refund_gmv)/SUM(gmv)*100
+Q10,Exact duplicate rows removed,1133,COUNT(*) - COUNT(DISTINCT *)
+Q11,UTC rows detected,101790,Rows ending in Z / UTC / +00:00 converted to Asia/Kolkata
+Q12,Experiment night orders/user & lift %,"{'rates': {'control': 1.0121, 'free_delivery': 1.0448}, 'lift_pct': 3.23}",LEFT JOIN experiment_assignment -> AVG(night_orders)

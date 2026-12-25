@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.txt
+orders.csv
+customers.csv
+riders.csv
+stores.csv
+experiment_assignment.csv
+cost_rider_by_hour.csv
+cleaned_launch_delivered_orders.csv
+.DS_Store
