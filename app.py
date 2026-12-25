@@ -36,9 +36,16 @@ def summary(x):
 def table(by):
     return pd.DataFrame({k: summary(v) for k, v in d.groupby(by)}).T.round(2)
 
+def show(name, value):
+    if "GMV" in name:
+        return f"{value / 1e7:.2f} Cr"
+    if name == "Orders":
+        return f"{value:,.0f}"
+    return f"{value:,.2f}"
+
 t = summary(d)
 for col, (name, value) in zip(st.columns(len(t)), t.items()):
-    col.metric(name, f"{value:,.0f}" if name in ("Orders", "GMV", "Net GMV") else f"{value:,.2f}")
+    col.metric(name, show(name, value))
 
 night = d[d.hour < 4]
 if len(night):
