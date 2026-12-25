@@ -83,13 +83,16 @@ answers = [
 ]
 pd.DataFrame(answers, columns=["q", "metric", "answer"]).to_csv("answers.csv", index=False)
 
-# Small summary files for the dashboard (safe to push to GitHub)
-p.groupby(["date", "city", "day_night"]).agg(
-    orders=("order_id", "size"), gmv=("gmv", "sum"), refund=("refund", "sum"),
-    on_time=("on_time", "sum"), cm_before_store=("cm_before_store", "sum"),
-).reset_index().to_csv("dashboard_daily.csv", index=False)
-stores[stores.night_enabled].city.value_counts().rename("night_stores").to_csv("night_stores.csv")
-exp.groupby("experiment_group").night_orders.agg(["size", "sum", "mean"]).to_csv("experiment_summary.csv")
+# Order-level file for the dashboard (safe to push to GitHub)
+p["store_cost"] = 0.0
+is_night = p.day_night == "Night"
+p.loc[is_night, "store_cost"] = 2300 / p[is_night].groupby(["store_id", "date"]).order_id.transform("size")
+p["cm"] = p.cm_before_store - p.store_cost
+p["week"] = (p.ts - LAUNCH).dt.days // 7 + 1
+p["hour"] = p.ts.dt.hour
+p["group"] = p.customer_id.map(exp.set_index("customer_id").experiment_group)
+p[["week", "city", "store_id", "hour", "group", "customer_id", "gmv", "refund", "cm", "on_time"]].round(3).to_csv(
+    "dashboard_orders.csv.gz", index=False)
 
 for q, m, a in answers:
     print(q, m, "->", a)
