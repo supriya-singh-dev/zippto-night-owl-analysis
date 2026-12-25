@@ -3,6 +3,30 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+CITY_MAP = {
+    "mumbai": "Mumbai",
+    "bombay": "Mumbai",
+    "bengaluru": "Bengaluru",
+    "bangalore": "Bengaluru",
+    "blr": "Bengaluru",
+    "hyderabad": "Hyderabad",
+    "hyd": "Hyderabad",
+    "gurugram": "Gurugram",
+    "gurgaon": "Gurugram",
+}
+
+
+def clean_city(val: object) -> str:
+    text = str(val).strip()
+    if not text or text.lower() in {"nan", "none", "null"}:
+        return "Unknown"
+    return CITY_MAP.get(text.lower(), text.title())
+
+
+def parse_bool_series(series: pd.Series) -> pd.Series:
+    return series.fillna(False).astype(str).str.strip().str.lower().isin(["true", "1", "yes"])
+
+
 base = Path(".")
 orders = pd.read_csv(base / "orders.csv")
 stores = pd.read_csv(base / "stores.csv")
@@ -38,8 +62,13 @@ if oid_dups_after > 0:
 
 # Filter out test orders if present
 if "is_test" in df.columns:
-    is_test_bool = df["is_test"].fillna(False).astype(str).str.strip().str.lower().isin(["true", "1", "yes"])
-    df = df[~is_test_bool].copy()
+    df = df[~parse_bool_series(df["is_test"])].copy()
+
+# Normalize city names early so Q2, Q6, Q7, and store merges all use canonical cities
+if "city" in df.columns:
+    df["city"] = df["city"].apply(clean_city)
+if "city" in stores.columns:
+    stores["city"] = stores["city"].apply(clean_city)
 
 # Q11: UTC vs IST detection (mixed formats safe)
 s = df["created_at"].astype(str).str.strip()
@@ -82,12 +111,13 @@ delivered["net_gmv"] = delivered["gmv"] - delivered["refund_gmv"]
 
 launch_del = delivered[delivered["since_launch"]].copy()
 
-# Q2: Net GMV by city since launch, ranked
+# Q2: Net GMV by city since launch, ranked (canonicalized)
 q2_net_gmv_city = (
     launch_del.groupby("city", as_index=False)["net_gmv"]
     .sum()
     .sort_values("net_gmv", ascending=False)
 )
+q2_net_gmv_city["net_gmv"] = q2_net_gmv_city["net_gmv"].round(2)
 
 # Q3: Share of orders since launch that are night (%)
 q3_night_share_pct = float(launch_del["is_night"].mean() * 100) if len(launch_del) else 0.0
@@ -99,12 +129,11 @@ q4_aov = launch_del.groupby("day_night")["gmv"].mean().to_dict()
 launch_del["on_time"] = launch_del["delivered_minutes"] <= launch_del["promised_minutes"]
 q5_ontime_pct = (launch_del.groupby("day_night")["on_time"].mean() * 100).to_dict()
 
-# Q6 & Q7: Contribution margin per order (net revenue after discounts - rider - packaging - night store cost)
+# Q6 & Q7: Contribution margin per order
 gross_margin_rate = float(cost_sheet.get("gross_margin_on_goods", 0.22))
 packaging_cost = float(cost_sheet.get("packaging_cost_per_order", 7.0))
 night_store_cost_per_night = float(cost_sheet.get("night_store_cost_per_store_per_night_inr", 2300.0))
 
-# Join rider cost by hour
 rc = rider_cost.copy()
 hour_col = "hour" if "hour" in rc.columns else rc.columns[0]
 cost_col = "rider_cost_per_order" if "rider_cost_per_order" in rc.columns else rc.columns[1]
@@ -120,7 +149,7 @@ launch_del["net_revenue"] = (
 )
 
 # Night store-nights grid (including 0-order store-nights)
-night_enabled_stores = stores[stores["night_enabled"].astype(str).str.lower().isin(["true", "1", "yes"])].copy()
+night_enabled_stores = stores[parse_bool_series(stores["night_enabled"])].copy()
 night_dates = sorted(launch_del["date_ist"].dropna().unique())
 store_night_grid = pd.MultiIndex.from_product(
     [night_enabled_stores["store_id"].unique(), night_dates],
@@ -131,6 +160,7 @@ store_night_grid = store_night_grid.merge(
     on="store_id",
     how="left",
 )
+store_night_grid["city"] = store_night_grid["city"].apply(clean_city)
 store_night_grid["night_store_cost"] = night_store_cost_per_night
 
 night_orders_per_sn = (
@@ -141,24 +171,18 @@ night_orders_per_sn = (
 )
 store_night_grid = store_night_grid.merge(night_orders_per_sn, on=["store_id", "date_ist"], how="left")
 store_night_grid["night_orders"] = store_night_grid["night_orders"].fillna(0)
-store_night_grid["allocated_store_cost"] = np.where(
-    store_night_grid["night_orders"] > 0,
-    store_night_grid["night_store_cost"] / store_night_grid["night_orders"].replace(0, np.nan),
-    0.0,
-)
 
-# Total night store cost (including 0-order nights)
 total_night_store_cost_all = float(store_night_grid["night_store_cost"].sum())
 total_night_orders = int(launch_del["is_night"].sum())
 night_store_cost_per_order = (total_night_store_cost_all / total_night_orders) if total_night_orders else 0.0
 
-launch_del["store_cost_alloc"] = np.where(launch_del["is_night"], night_store_cost_per_order, 0.0)
-launch_del["contribution_margin"] = (
+launch_del["cm_before_store"] = (
     launch_del["net_revenue"]
     - launch_del["rider_cost"]
     - launch_del["packaging_cost"]
-    - launch_del["store_cost_alloc"]
 )
+launch_del["store_cost_alloc"] = np.where(launch_del["is_night"], night_store_cost_per_order, 0.0)
+launch_del["contribution_margin"] = launch_del["cm_before_store"] - launch_del["store_cost_alloc"]
 
 q6_cm_per_order = launch_del.groupby("day_night")["contribution_margin"].mean().to_dict()
 
@@ -167,7 +191,7 @@ night_city_cm = (
     .groupby("city", as_index=False)
     .agg(
         night_orders=("order_id", "nunique"),
-        cm_before_store=("contribution_margin", lambda s: float((s + launch_del.loc[s.index, "store_cost_alloc"]).sum())),
+        cm_before_store=("cm_before_store", "sum"),
     )
 )
 city_store_cost = (
@@ -205,12 +229,12 @@ exp_lift_pct = ((free_rate - ctrl_rate) / ctrl_rate * 100) if ctrl_rate else 0.0
 
 results = [
     ("Q1", "Delivered orders (all 16w, cleaned)", q1_delivered_all_16w, "COUNT(*) WHERE status='delivered' after exact dedup & is_test filter"),
-    ("Q2", "Net GMV by city (since launch)", q2_net_gmv_city.to_dict(orient="records"), "SUM(gmv - refund_gmv) GROUP BY city ORDER BY DESC"),
+    ("Q2", "Net GMV by city (since launch)", q2_net_gmv_city.to_dict(orient="records"), "SUM(gmv - refund_gmv) GROUP BY normalized city ORDER BY DESC"),
     ("Q3", "Night order share % (since launch)", round(q3_night_share_pct, 2), "AVG(is_night)*100"),
     ("Q4", "AOV GMV night/day (since launch)", {k: round(v, 2) for k, v in q4_aov.items()}, "AVG(gmv) GROUP BY day_night"),
     ("Q5", "On-time % night/day (since launch)", {k: round(v, 2) for k, v in q5_ontime_pct.items()}, "AVG(delivered_minutes <= promised_minutes)*100"),
     ("Q6", "Contribution margin/order night/day", {k: round(v, 2) for k, v in q6_cm_per_order.items()}, "net_rev - rider_cost - 7 - night_store_cost/order (incl 0-order nights)"),
-    ("Q7", "Most negative CM/night order city", q7_worst_city, "MIN(cm_per_night_order) across cities"),
+    ("Q7", "Most negative CM/night order city", q7_worst_city, "MIN(cm_per_night_order) across normalized cities"),
     ("Q8", "Night repeat rate % (>=2 orders)", round(q8_night_repeat_pct, 2), "Share of night customers with nunique(order_id) >= 2"),
     ("Q9", "Refund rate % night/day", {k: round(v, 2) for k, v in q9_refund.items()}, "SUM(refund_gmv)/SUM(gmv)*100"),
     ("Q10", "Exact duplicate rows removed", exact_dups_removed, "COUNT(*) - COUNT(DISTINCT *)"),
@@ -227,22 +251,3 @@ print("\n=== FINAL ANSWERS ===")
 print(out_df.to_string(index=False))
 print("\n=== NIGHT CITY CM ===")
 print(night_city_cm.to_string(index=False))
-
-CITY_MAP = {
-    "mumbai": "Mumbai",
-    "bombay": "Mumbai",
-    "bengaluru": "Bengaluru",
-    "bangalore": "Bengaluru",
-    "blr": "Bengaluru",
-    "hyderabad": "Hyderabad",
-    "hyd": "Hyderabad",
-    "gurugram": "Gurugram",
-    "gurgaon": "Gurugram",
-}
-
-def clean_city(s):
-    key = str(s).strip().lower()
-    return CITY_MAP.get(key, str(s).strip().title())
-
-df["city"] = df["city"].apply(clean_city)
-stores["city"] = stores["city"].apply(clean_city)
