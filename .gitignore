@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 venv/
 *.txt
+!requirements.txt
 orders.csv
 customers.csv
 riders.csv
